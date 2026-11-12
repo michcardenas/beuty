@@ -10,6 +10,7 @@ use App\Models\ConfiguracionPdv;
 use App\Models\Feria;
 use App\Models\Producto;
 use App\Models\PrecioVariante;
+use App\Models\VarianteProducto;
 use App\Models\SesionCaja;
 use App\Models\FacturaSiigo;
 use App\Services\VentaPdvServiceV2;
@@ -267,6 +268,25 @@ class VentaPdvController extends Controller
 
         $sesion = $this->cajaService->obtenerSesionActivaDeUsuario(auth()->id());
         $sesionId = $sesion ? $sesion->id : null;
+
+        // Candado: los precios deben corresponder a la lista de la venta. En cajas de feria
+        // no aplica (los precios cambian en vivo con promociones y ajustes masivos).
+        if ($request->lista_precio_id && !$this->feriaActivaDeSesion($sesion)) {
+            $descuadres = $this->itemsConPrecioDeOtraLista($request->items, (int) $request->lista_precio_id);
+            if (!empty($descuadres)) {
+                $lista = ListaPrecio::find($request->lista_precio_id);
+                $mensaje = 'Hay productos con un precio que no corresponde a la lista "'
+                    . ($lista->nombre ?? $request->lista_precio_id) . '": '
+                    . implode('; ', array_slice($descuadres, 0, 5))
+                    . (count($descuadres) > 5 ? ' y ' . (count($descuadres) - 5) . ' más' : '')
+                    . '. Vuelva a seleccionar la lista de precios para actualizarlos y verifique el total.';
+
+                if ($request->ajax() || $request->wantsJson()) {
+                    return response()->json(['exito' => false, 'mensaje' => $mensaje], 422);
+                }
+                return redirect()->back()->with('error', $mensaje)->withInput();
+            }
+        }
 
         $datosVenta = [
             'ubicacion_id' => $sesion ? $sesion->caja->ubicacion_id : $request->ubicacion_id,
@@ -622,14 +642,7 @@ class VentaPdvController extends Controller
             $producto = Producto::find($item['producto_id']);
             $varianteId = $item['variante_producto_id'] ?? null;
 
-            if ($varianteId) {
-                $precioVariante = PrecioVariante::where('variante_producto_id', $varianteId)
-                    ->where('lista_precio_id', $listaPrecioId)
-                    ->first();
-                $precio = $precioVariante ? $precioVariante->precio : ($producto->getPrecioPorLista($listaPrecioId) ?? 0);
-            } else {
-                $precio = $producto->getPrecioPorLista($listaPrecioId) ?? 0;
-            }
+            $precio = $this->precioDeLista($producto, $varianteId, (int) $listaPrecioId) ?? 0;
 
             // Promoción por tiempo: si hay una promo vigente AHORA en la feria, manda ese precio.
             if ($feria) {
@@ -647,6 +660,67 @@ class VentaPdvController extends Controller
         }
 
         return response()->json($precios);
+    }
+
+    /**
+     * Precio de un producto (o de su variante) en una lista. Para variantes usa el mismo
+     * cálculo que el buscador del POS: precio base de la lista + ajuste de la variante.
+     * (precios_variantes guarda `ajuste_precio`, no un precio absoluto).
+     */
+    private function precioDeLista(?Producto $producto, $varianteId, int $listaPrecioId): ?float
+    {
+        if (!$producto) {
+            return null;
+        }
+
+        if ($varianteId) {
+            $variante = VarianteProducto::find($varianteId);
+            if ($variante) {
+                $precio = $variante->getPrecioFinal($listaPrecioId);
+                if ($precio !== null) {
+                    return (float) $precio;
+                }
+            }
+        }
+
+        $precio = $producto->getPrecioPorLista($listaPrecioId);
+
+        return $precio !== null ? (float) $precio : null;
+    }
+
+    /**
+     * Verifica que el precio de lista de cada ítem (precio_original) corresponda a la lista
+     * de precios con la que se registra la venta. Evita que quede guardada una venta con la
+     * lista de un cliente pero con precios de otra lista. Los cambios de precio autorizados
+     * con PIN no se afectan: modifican precio_unitario, no precio_original.
+     *
+     * @return string[] nombres de los productos con precio que no corresponde
+     */
+    private function itemsConPrecioDeOtraLista(array $items, int $listaPrecioId): array
+    {
+        $descuadres = [];
+
+        foreach ($items as $item) {
+            $precioOriginal = isset($item['precio_original']) ? (float) $item['precio_original'] : 0;
+            if ($precioOriginal <= 0) {
+                continue;
+            }
+
+            $producto = Producto::find($item['producto_id']);
+            $esperado = $this->precioDeLista($producto, $item['variante_producto_id'] ?? null, $listaPrecioId);
+            if (!$esperado || $esperado <= 0) {
+                continue; // sin precio en esa lista: no hay contra qué comparar
+            }
+
+            if (abs($precioOriginal - $esperado) > 1) {
+                $descuadres[] = sprintf('%s (en venta $%s, en la lista $%s)',
+                    $producto->nombre,
+                    number_format($precioOriginal, 0, ',', '.'),
+                    number_format($esperado, 0, ',', '.'));
+            }
+        }
+
+        return $descuadres;
     }
 
     public function verificarPin(Request $request)

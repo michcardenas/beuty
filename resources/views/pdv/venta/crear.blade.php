@@ -880,7 +880,19 @@
                     select.appendChild(opt);
                 }
 
-                select.value = cliente.lista_precio_id;
+                cambiarListaPrecio(cliente.lista_precio_id);
+            }
+        }
+
+        // Cambia la lista de precios y, si cambió, dispara 'change' para que los productos
+        // que ya están en la venta se recalculen con la nueva lista. (Asignar .value por
+        // código NO dispara el evento: por eso antes quedaban con el precio de la lista anterior.)
+        function cambiarListaPrecio(listaId) {
+            const select = document.getElementById('listaPrecio');
+            const anterior = select.value;
+            select.value = listaId;
+            if (select.value !== anterior) {
+                select.dispatchEvent(new Event('change'));
             }
         }
 
@@ -901,7 +913,7 @@
             // Remover opciones temporales y resetear al default
             const select = document.getElementById('listaPrecio');
             select.querySelectorAll('option[data-temporal="true"]').forEach(opt => opt.remove());
-            select.value = {{ $listaPrecioDefault }};
+            cambiarListaPrecio('{{ $listaPrecioDefault }}');
         }
 
         // New Client Modal
@@ -1330,6 +1342,16 @@
             autorizadorDescuento = null;
             autorizadorPrecio = null;
             document.getElementById('clienteInfo').classList.add('d-none');
+
+            // La venta nueva NO debe quedar ligada a la prefactura ya cobrada (si no, hereda
+            // su vendedora) y vuelve a la lista de precios por defecto de la caja.
+            window.prefacturaId = null;
+            const btnGuardarPref = document.getElementById('btnGuardarPrefactura');
+            if (btnGuardarPref) btnGuardarPref.classList.add('d-none');
+            document.getElementById('buscarCliente').parentElement.classList.remove('d-none');
+            const selectLista = document.getElementById('listaPrecio');
+            selectLista.querySelectorAll('option[data-temporal="true"]').forEach(opt => opt.remove());
+            selectLista.value = '{{ $listaPrecioDefault }}';
             document.getElementById('descuentoGlobal').value = 0;
             document.getElementById('notasVenta').value = '';
             document.getElementById('cambioContainer').style.display = 'none';

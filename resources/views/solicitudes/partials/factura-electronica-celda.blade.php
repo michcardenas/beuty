@@ -19,7 +19,7 @@
         </button>
       @endif
     @endif
-    @if($puedeFacturar && $solicitud->puedeFacturarSiigo())
+    @if(!$factura->bloqueadaPorSeguridad() && $puedeFacturar && $solicitud->puedeFacturarSiigo())
       <button type="button" class="btn btn-sm btn-link p-0" title="Reintentar envío a la DIAN" onclick="revisarEnvioDian({{ $solicitud->id }})">
         <i class="bi bi-send text-warning"></i>
       </button>
